@@ -59,6 +59,7 @@ async def add_task(text: str, user: str, category: str, status: str) -> int:
             (text, user, category, status, local_time)
         )
         await db.commit()
+        # Возвращаем ID последней вставленной записи
         return cursor.lastrowid
 
 
@@ -70,9 +71,11 @@ async def get_all_tasks() -> list:
         Список кортежей (id, text, user, category, status, created_at)
     """
     async with aiosqlite.connect(DB_PATH) as db:
+        # Сортируем по дате создания (новые сначала)
         cursor = await db.execute(
             "SELECT id, text, user, category, status, created_at FROM tasks ORDER BY created_at DESC"
         )
+        # fetchall() возвращает список всех записей
         tasks = await cursor.fetchall()
         return tasks
 
@@ -80,17 +83,62 @@ async def get_all_tasks() -> list:
 async def get_tasks_csv() -> str:
     """
     Генерирует CSV-строку со всеми задачами.
+    Удобно для экспорта и скачивания.
+    
+    Возвращает:
+        Строка в формате CSV с заголовками
     """
     tasks = await get_all_tasks()
     
+    # io.StringIO позволяет работать со строкой как с файлом
     output = io.StringIO()
+    
+    # Создаём CSV-writer с разделителем ";"
+    # (точка с запятой лучше для Excel на русской локали)
     writer = csv.writer(output, delimiter=';')
     
     # Заголовки с новыми колонками
     writer.writerow(['ID', 'Задача', 'Автор', 'Категория', 'Статус', 'Дата создания'])
     
+    # Записываем все задачи
     for task in tasks:
         writer.writerow(task)
     
+    # Получаем строку из StringIO и возвращаем её
     return output.getvalue()
 
+
+async def get_task_by_id(task_id: int) -> tuple | None:
+    """
+    Получает задачу по ID.
+    
+    Возвращает:
+        Кортеж (id, text, user, category, status, created_at) или None
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT id, text, user, category, status, created_at FROM tasks WHERE id = ?",
+            (task_id,)
+        )
+        task = await cursor.fetchone()
+        return task
+
+
+async def update_task_status(task_id: int, new_status: str) -> bool:
+    """
+    Обновляет статус задачи.
+    
+    Аргументы:
+        task_id: ID задачи
+        new_status: новый статус (new/in_progress/done)
+    
+    Возвращает:
+        True если обновлено успешно, False если задача не найдена
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "UPDATE tasks SET status = ? WHERE id = ?",
+            (new_status, task_id)
+        )
+        await db.commit()
+        return cursor.rowcount > 0

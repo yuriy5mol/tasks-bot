@@ -8,8 +8,12 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import BufferedInputFile
 from aiogram.fsm.context import FSMContext
 
-from database import add_task, get_all_tasks, get_tasks_csv
-from keyboards import get_main_keyboard, get_category_keyboard, get_status_keyboard, CATEGORIES, STATUSES
+from database import add_task, get_all_tasks, get_tasks_csv, get_task_by_id, update_task_status
+from keyboards import (
+    get_main_keyboard, get_category_keyboard, get_status_keyboard,
+    get_tasks_keyboard, get_edit_status_keyboard,
+    CATEGORIES, STATUSES
+)
 from handlers.states import TaskStates
 
 # Создаём роутер — это "контейнер" для обработчиков
@@ -63,9 +67,7 @@ async def cmd_list(message: types.Message):
     
     lines = ["📋 <b>Список задач:</b>\n"]
     
-    # Теперь кортеж: (id, text, user, category, status, created_at)
     for task_id, text, user, category, status, created_at in tasks:
-        # Получаем читаемые названия категории и статуса
         cat_name = CATEGORIES.get(category, category)
         status_name = STATUSES.get(status, status)
         
@@ -118,12 +120,30 @@ async def btn_csv(message: types.Message):
 async def btn_add_task(message: types.Message, state: FSMContext):
     """
     Обработчик кнопки "Добавить задачу".
-    Переводит бота в режим ожидания текста задачи.
     """
     await state.set_state(TaskStates.waiting_for_task_text)
     await message.answer(
         "📝 Введите текст задачи:\n"
         "(или /cancel для отмены)"
+    )
+
+
+@router.message(F.text == "✏️ Изменить статус")
+async def btn_edit_status(message: types.Message, state: FSMContext):
+    """
+    Обработчик кнопки "Изменить статус".
+    Показывает список задач для выбора.
+    """
+    tasks = await get_all_tasks()
+    
+    if not tasks:
+        await message.answer("📭 Список задач пуст. Нечего редактировать.")
+        return
+    
+    await state.set_state(TaskStates.editing_task_status)
+    await message.answer(
+        "✏️ Выберите задачу для изменения статуса:",
+        reply_markup=get_tasks_keyboard(tasks)
     )
 
 
@@ -149,11 +169,9 @@ async def process_task_text(message: types.Message, state: FSMContext):
         await message.answer("❌ Текст задачи не может быть пустым. Попробуйте ещё раз:")
         return
     
-    # Сохраняем текст и автора в состоянии FSM
     user = message.from_user.username or message.from_user.first_name
     await state.update_data(task_text=task_text, user=user)
     
-    # Переходим к выбору категории
     await state.set_state(TaskStates.waiting_for_category)
     await message.answer(
         "📂 Выберите категорию:",
@@ -166,19 +184,12 @@ async def process_category(callback: types.CallbackQuery, state: FSMContext):
     """
     Шаг 2: Получаем категорию, запрашиваем статус.
     """
-    # Извлекаем категорию из callback_data (например, "category:work" -> "work")
     category = callback.data.split(":")[1]
-    
-    # Сохраняем категорию в состоянии
     await state.update_data(category=category)
     
-    # Переходим к выбору статуса
     await state.set_state(TaskStates.waiting_for_status)
-    
-    # Отвечаем на callback (убираем "часики" на кнопке)
     await callback.answer()
     
-    # Редактируем сообщение, показываем выбор статуса
     await callback.message.edit_text(
         f"📂 Категория: {CATEGORIES[category]}\n\n"
         "📊 Выберите статус:",
@@ -191,28 +202,87 @@ async def process_status(callback: types.CallbackQuery, state: FSMContext):
     """
     Шаг 3: Получаем статус, сохраняем задачу в БД.
     """
-    # Извлекаем статус из callback_data
     status = callback.data.split(":")[1]
     
-    # Получаем все данные из состояния
     data = await state.get_data()
     task_text = data["task_text"]
     user = data["user"]
     category = data["category"]
     
-    # Сохраняем задачу в базу данных
     task_id = await add_task(task_text, user, category, status)
     
-    # Очищаем состояние
     await state.clear()
-    
-    # Отвечаем на callback
     await callback.answer("✅ Задача добавлена!")
     
-    # Редактируем сообщение с подтверждением
     await callback.message.edit_text(
         f"✅ Задача #{task_id} добавлена!\n\n"
         f"📝 {task_text}\n"
         f"📂 {CATEGORIES[category]}\n"
         f"📊 {STATUSES[status]}"
     )
+
+
+# --- FSM: Редактирование статуса задачи ---
+
+@router.callback_query(F.data == "cancel_edit")
+async def cancel_edit(callback: types.CallbackQuery, state: FSMContext):
+    """
+    Отмена редактирования.
+    """
+    await state.clear()
+    await callback.answer("Отменено")
+    await callback.message.edit_text("❌ Редактирование отменено.")
+
+
+@router.callback_query(TaskStates.editing_task_status, F.data.startswith("edit_task:"))
+async def select_task_to_edit(callback: types.CallbackQuery, state: FSMContext):
+    """
+    Выбрана задача для редактирования — показываем выбор нового статуса.
+    """
+    task_id = int(callback.data.split(":")[1])
+    
+    # Получаем информацию о задаче
+    task = await get_task_by_id(task_id)
+    if not task:
+        await callback.answer("❌ Задача не найдена")
+        await state.clear()
+        return
+    
+    task_id, text, user, category, status, created_at = task
+    
+    await callback.answer()
+    await callback.message.edit_text(
+        f"✏️ Редактирование задачи #{task_id}\n\n"
+        f"📝 {text}\n"
+        f"📂 {CATEGORIES.get(category, category)}\n"
+        f"📊 Текущий статус: {STATUSES.get(status, status)}\n\n"
+        "Выберите новый статус:",
+        reply_markup=get_edit_status_keyboard(task_id)
+    )
+
+
+@router.callback_query(F.data.startswith("new_status:"))
+async def apply_new_status(callback: types.CallbackQuery, state: FSMContext):
+    """
+    Применяем новый статус к задаче.
+    """
+    # Формат: new_status:{task_id}:{status}
+    parts = callback.data.split(":")
+    task_id = int(parts[1])
+    new_status = parts[2]
+    
+    # Обновляем статус в БД
+    success = await update_task_status(task_id, new_status)
+    
+    await state.clear()
+    
+    if success:
+        await callback.answer("✅ Статус обновлён!")
+        await callback.message.edit_text(
+            f"✅ Статус задачи #{task_id} изменён на:\n"
+            f"📊 {STATUSES[new_status]}"
+        )
+    else:
+        await callback.answer("❌ Ошибка")
+        await callback.message.edit_text("❌ Не удалось обновить статус.")
+

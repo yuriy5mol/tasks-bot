@@ -20,6 +20,7 @@ def get_main_keyboard() -> ReplyKeyboardMarkup:
             # Первый ряд — добавление задачи
             [
                 KeyboardButton(text="➕ Добавить задачу"),
+                KeyboardButton(text="✏️ Изменить статус"),
             ],
             # Второй ряд — просмотр задач
             [
